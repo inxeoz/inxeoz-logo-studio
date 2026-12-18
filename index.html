@@ -78,7 +78,7 @@
       background-position: 0 0, 11px 11px;
       overflow: hidden;
     }
-    .preview svg { width: 100%; height: auto; max-height: 560px; display: block; border-radius: 8px; }
+    .preview svg, .preview canvas { width: 100%; height: auto; max-height: 560px; display: block; border-radius: 8px; }
 
     .placeholder, .preview-note {
       color: var(--muted);
@@ -261,9 +261,9 @@
 <body>
   <main class="app">
     <header class="app-header">
-      <p class="eyebrow">SVG color tool</p>
+      <p class="eyebrow">Logo color tool</p>
       <h1>inxeoz logo studio</h1>
-      <p class="subtitle">Recolor the logo mark and its background, preview the result, and download a fresh SVG.</p>
+      <p class="subtitle">Recolor an SVG or PNG logo and its background, preview the result, and download a fresh image.</p>
     </header>
 
     <section class="workspace">
@@ -320,9 +320,10 @@
           <button id="reset" type="button" class="ghost">Reset</button>
         </div>
 
-        <div id="fallback" class="fallback" hidden>
-          <label for="file">Load inxeoz-logo.svg manually</label>
-          <input id="file" type="file" accept=".svg,image/svg+xml">
+        <div class="fallback">
+          <label for="file">Load an SVG or PNG file</label>
+          <input id="file" type="file" accept=".svg,image/svg+xml,.png,image/png">
+          <button id="sample-png" type="button" class="ghost">Use MR-logo.png sample</button>
         </div>
       </aside>
     </section>
@@ -336,14 +337,13 @@
 
       const preview = document.getElementById('preview');
       const status = document.getElementById('status');
-      const fallback = document.getElementById('fallback');
       const fileInput = document.getElementById('file');
       const logoHex = document.getElementById('logo-hex');
       const bgHex = document.getElementById('bg-hex');
       const downloadBtn = document.getElementById('download');
       const resetBtn = document.getElementById('reset');
 
-      const state = { pristineDoc: null, serialized: '' };
+      const state = { kind: 'svg', pristineDoc: null, pristineCanvas: null, pngCanvas: null, serialized: '' };
 
       function normalizeHex(value) {
         let hex = String(value || '').trim();
@@ -391,10 +391,38 @@
         if (!doc.documentElement.hasAttribute('xmlns')) {
           doc.documentElement.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
         }
+        state.kind = 'svg';
         state.pristineDoc = doc;
+        state.pristineCanvas = null;
+        state.pngCanvas = null;
+      }
+
+      function loadImage(src) {
+        return new Promise((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error('The image could not be loaded.'));
+          image.src = src;
+        });
+      }
+
+      function loadPng(image) {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        canvas.getContext('2d').drawImage(image, 0, 0);
+        state.kind = 'png';
+        state.pristineDoc = null;
+        state.pristineCanvas = canvas;
+        state.pngCanvas = null;
       }
 
       function render() {
+        if (state.kind === 'png') renderPng();
+        else renderSvg();
+      }
+
+      function renderSvg() {
         if (!state.pristineDoc) return;
 
         const logo = logoPicker.toHex();
@@ -419,6 +447,35 @@
         state.serialized = '<?xml version="1.0" encoding="UTF-8"?>\n' + xml;
 
         preview.replaceChildren(document.importNode(doc.documentElement, true));
+        downloadBtn.textContent = 'Download SVG';
+        downloadBtn.disabled = false;
+        hideStatus();
+      }
+
+      function renderPng() {
+        if (!state.pristineCanvas) return;
+
+        const logo = logoPicker.toHex();
+        const bg = bgPicker.toHex();
+        const source = state.pristineCanvas;
+        const canvas = document.createElement('canvas');
+        canvas.width = source.width;
+        canvas.height = source.height;
+        const context = canvas.getContext('2d');
+
+        context.drawImage(source, 0, 0);
+        context.globalCompositeOperation = 'source-in';
+        context.fillStyle = logo;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.globalCompositeOperation = 'destination-over';
+        context.fillStyle = bg;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.globalCompositeOperation = 'source-over';
+
+        state.pngCanvas = canvas;
+        state.serialized = '';
+        preview.replaceChildren(canvas);
+        downloadBtn.textContent = 'Download PNG';
         downloadBtn.disabled = false;
         hideStatus();
       }
@@ -701,24 +758,52 @@
         render();
       });
 
-      downloadBtn.addEventListener('click', () => {
-        if (!state.serialized) return;
-        const blob = new Blob([state.serialized], { type: 'image/svg+xml;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
+      function triggerDownload(url, filename) {
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'inxeoz-logo-custom.svg';
+        link.download = filename;
         document.body.appendChild(link);
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      downloadBtn.addEventListener('click', () => {
+        if (state.kind === 'png') {
+          if (!state.pngCanvas) return;
+          state.pngCanvas.toBlob((blob) => {
+            if (blob) triggerDownload(URL.createObjectURL(blob), 'inxeoz-logo-custom.png');
+          }, 'image/png');
+          return;
+        }
+        if (!state.serialized) return;
+        const blob = new Blob([state.serialized], { type: 'image/svg+xml;charset=utf-8' });
+        triggerDownload(URL.createObjectURL(blob), 'inxeoz-logo-custom.svg');
       });
 
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files && fileInput.files[0];
         if (!file) return;
         try {
-          loadSvg(await file.text());
+          if (file.type === 'image/png' || /\.png$/i.test(file.name)) {
+            const url = URL.createObjectURL(file);
+            try {
+              loadPng(await loadImage(url));
+            } finally {
+              URL.revokeObjectURL(url);
+            }
+          } else {
+            loadSvg(await file.text());
+          }
+          render();
+        } catch (error) {
+          showStatus(error.message);
+        }
+      });
+
+      document.getElementById('sample-png').addEventListener('click', async () => {
+        try {
+          loadPng(await loadImage('MR-logo.png'));
           render();
         } catch (error) {
           showStatus(error.message);
@@ -737,8 +822,7 @@
           note.className = 'preview-note';
           note.textContent = 'inxeoz-logo.svg could not be loaded automatically.';
           preview.appendChild(note);
-          showStatus('Open this page from a local server (for example: python3 -m http.server) or pick the SVG file below.');
-          fallback.hidden = false;
+          showStatus('Open this page from a local server (for example: python3 -m http.server), pick an SVG or PNG file below, or use the sample PNG.');
         }
       }
 
